@@ -1,0 +1,330 @@
+Enterprise AI Readiness Tool — Technical Engineering PRD (Version 2.0)
+1. Executive Summary
+
+The Enterprise AI Readiness Tool is a web-based platform that enables organizations to evaluate their preparedness for AI adoption.
+It merges form-based assessments, conversational AI, and automated analytics into one integrated workflow.
+
+The solution is built using:
+
+Backend: FastAPI (Python)
+
+Frontend: React + Tailwind CSS
+
+Database: MongoDB
+
+AI Orchestration: LangChain
+
+Vector Store: ChromaDB
+
+Model Layer: OpenAI GPT-4 (via LangChain)
+
+Voice AI: Configurable between Google TTS & OpenAI TTS
+
+The system supports three roles — Admin, Persona (User), and Consultant — with tightly connected modules and APIs.
+
+2. System Architecture Overview
+2.1 Logical Layers
+Frontend (React + Tailwind)
+   ↓
+Backend API (FastAPI)
+   ↓
+RAG Engine (LangChain + GPT-4)
+   ↓
+Vector Store (ChromaDB)
+   ↓
+Database (MongoDB)
+
+2.2 Workflow
+
+Admin assigns assessments → backend generates secure Persona URLs.
+
+Persona uploads contextual documents → RAG pre-fills responses.
+
+AI consultant (voice/text) assists user completion.
+
+Consultant dashboard aggregates all Persona results → analytics, radar charts, and PDF/CSV reports.
+
+3. Implementation Breakdown
+3.1 Backend (FastAPI)
+
+Folder structure
+
+fastapi-services/
+│── app/
+│   ├── main.py
+│   ├── routers/
+│   │   ├── admin.py
+│   │   ├── persona.py
+│   │   ├── rag.py
+│   │   ├── consultant.py
+│   ├── core/
+│   │   ├── config.py
+│   │   ├── db.py
+│   │   └── auth.py
+│   ├── services/
+│   │   ├── chroma_service.py
+│   │   ├── langchain_service.py
+│   │   └── tts_service.py
+│   ├── models/
+│   │   ├── persona.py
+│   │   ├── assessment.py
+│   │   └── pillar.py
+│   └── utils/
+│       └── pdf_report.py
+
+
+Typical route skeleton
+
+from fastapi import FastAPI, UploadFile, Depends
+from services.langchain_service import generate_answer
+from services.chroma_service import store_document
+
+app = FastAPI()
+
+@app.post("/rag/upload")
+async def upload_doc(file: UploadFile):
+    content = await file.read()
+    doc_id = store_document(content)
+    return {"status": "uploaded", "doc_id": doc_id}
+
+@app.post("/rag/query")
+async def query_rag(query: str, persona_id: str):
+    answer = generate_answer(query, persona_id)
+    return {"answer": answer}
+
+@app.get("/admin/personas")
+async def list_personas():
+    # MongoDB query to fetch all persona documents
+    return get_all_personas()
+
+
+Authentication: JWT-based; auth.py manages token creation and verification.
+Error handling: Global middleware for validation and missing-context checks.
+
+3.2 Frontend (React + Tailwind + Vite)
+
+Core Components
+
+PersonaAssessment.jsx — renders dynamic questions, progress bar, validation.
+
+AIConsultant.jsx — split-window chat interface for conversational mode.
+
+AdminDashboard.jsx — pillar assignment, persona tracking, reminders.
+
+ConsultantDashboard.jsx — analytics charts (radar, heatmap, bar).
+
+State Management
+
+React Context (AppContext.js) stores user session, pillar progress, and uploaded documents.
+
+3.3 Database (MongoDB)
+
+Key Collections
+
+users → { name, email, role }
+
+personas → { id, assigned_pillars[], status, feedback }
+
+assessments → { persona_id, pillar_id, responses[], ai_generated }
+
+documents → { persona_id, vector_ids[], file_metadata }
+
+Indexes on persona_id and pillar_id ensure fast joins between assessment and persona data.
+
+3.4 RAG Engine (LangChain + ChromaDB + GPT-4)
+
+Workflow
+
+Document Upload
+
+Extract text from PDF/PPT/TXT using LangChain document loaders.
+
+Chunk into ~500-word segments.
+
+Create embeddings (OpenAIEmbeddings).
+
+Store vectors in ChromaDB with metadata (persona_id, pillar).
+
+Query Handling
+
+Retrieve top-k similar chunks from ChromaDB.
+
+Construct context string.
+
+Pass to GPT-4 via LangChain LLMChain.
+
+Code Skeleton
+
+from langchain.llms import OpenAI
+from langchain.chains import LLMChain
+from langchain.vectorstores import Chroma
+from langchain.embeddings import OpenAIEmbeddings
+from langchain.prompts import PromptTemplate
+
+# Initialize
+embedding_fn = OpenAIEmbeddings()
+vector_db = Chroma(collection_name="ai_readiness", embedding_function=embedding_fn)
+
+def store_document(content: str):
+    docs = text_splitter(content)
+    vector_db.add_texts(docs)
+    return True
+
+def generate_answer(query: str, persona_id: str):
+    relevant_docs = vector_db.similarity_search(query, k=3, filter={"persona_id": persona_id})
+    context = "\n".join([d.page_content for d in relevant_docs])
+    prompt = PromptTemplate(
+        input_variables=["context", "question"],
+        template="Using the context below, answer accurately:\n{context}\nQuestion: {question}"
+    )
+    chain = LLMChain(llm=OpenAI(model_name="gpt-4"), prompt=prompt)
+    return chain.run({"context": context, "question": query})
+
+3.5 Voice AI Layer
+
+Purpose: Enable speech interaction for assessment completion.
+
+Implementation Skeleton
+
+from services.tts_service import synthesize_speech
+from fastapi import File
+
+@app.post("/voice/respond")
+async def voice_response(text: str, provider: str = "google"):
+    audio_bytes = synthesize_speech(text, provider)
+    return StreamingResponse(io.BytesIO(audio_bytes), media_type="audio/mpeg")
+
+
+synthesize_speech() dynamically selects the backend:
+
+Google Cloud TTS: High-quality multi-language voices.
+
+OpenAI TTS: Closer model coupling, useful for coherent voice tone.
+The provider is configurable via environment variable TTS_PROVIDER.
+
+4. API Overview
+Endpoint	Purpose	Tech/Reasoning
+/rag/upload	Accepts document uploads; chunks and stores embeddings in ChromaDB	Needed for contextual prefill
+/rag/query	Retrieves context from vector DB and generates answer	Core RAG functionality
+/persona/submit	Saves Persona responses	MongoDB write operation
+/admin/assign	Assigns pillars to Personas, sends email	Business logic + SMTP
+/consultant/dashboard	Fetches aggregated readiness data	Enables analytics dashboard
+/voice/respond	Converts AI text → voice	Integrates conversational layer
+5. Recommended Future APIs & Enhancements
+Proposed API	Purpose	Benefit / Rationale
+OpenAI Fine-Tuning API	Fine-tune GPT-4 on real Persona data	Improve contextual accuracy for enterprise language
+Cohere Embed / Claude API	Alternate LLMs for cost optimization	Diversify providers to manage cost and latency
+Milvus or Weaviate Vector DB	Alternative to ChromaDB	Better clustering, hybrid (keyword + vector) search
+Whisper API (STT)	Server-side speech-to-text	Higher transcription accuracy than browser API
+Caching API Layer (Redis)	Cache repeated queries/responses	Reduces token usage → cost savings
+6. RAG Code Flow (End-to-End)
+Persona Uploads Document
+     ↓
+FastAPI → /rag/upload
+     ↓
+LangChain Loader extracts text
+     ↓
+Chunk & Embed with OpenAIEmbeddings
+     ↓
+Vectors stored in ChromaDB (meta: persona_id)
+     ↓
+Persona asks question → /rag/query
+     ↓
+Retrieve top-k embeddings
+     ↓
+Compose Context → PromptTemplate
+     ↓
+GPT-4 LLMChain → Generate Answer
+     ↓
+Response returned to frontend (text/voice)
+
+
+Error Handling Example
+
+try:
+    relevant_docs = vector_db.similarity_search(query, k=3)
+except Exception as e:
+    log_error(e)
+    return "Context not available for this question."
+
+7. Future Scope
+
+Fine-Tuning & Domain Adaptation
+
+Use OpenAI Fine-Tuning API with anonymized historical responses.
+
+Expected → 30-40 % higher contextual accuracy for sector-specific readiness.
+
+Hybrid Vector Search
+
+Combine keyword + semantic search using Weaviate hybrid indexes.
+
+Reduces irrelevant retrievals on short-context queries.
+
+Caching & Cost Optimization
+
+Implement Redis-based cache for repeated queries.
+
+Evaluate Cohere Embed for cheaper embeddings (≈ 40 % savings).
+
+Analytics Enhancements
+
+Predictive readiness modeling using regression on collected persona data.
+
+Heatmap auto-generation for department-wise weaknesses.
+
+Real-Time Collaboration
+
+Multi-persona simultaneous editing with WebSocket synchronization.
+
+Deployment & Monitoring
+
+Containerize (Docker + Compose) with Prometheus + Grafana for metrics.
+
+Add error-alert Slack/Email integration.
+
+8. Phased Technical Roadmap
+Phase	Focus Area	Deliverables	Roles Involved	Duration (weeks)
+1	Backend Foundation	FastAPI setup, DB schema, basic endpoints	Backend Dev	2
+2	Frontend Interface	Persona/Admin pages + routing	Frontend Dev	3
+3	RAG Integration	LangChain + ChromaDB embedding & retrieval	AI Engineer	3
+4	Analytics & Reporting	Consultant dashboard + PDF/CSV export	Full-stack	2
+5	Optimization & Voice AI	TTS/STT, caching, error handling	AI + Backend	2
+6	Future Enhancements	Fine-tuning, hybrid search, deployment	AI Lead	Ongoing
+9. Risks & Mitigation
+Risk	Impact	Mitigation
+API Rate Limits	Interrupted AI responses	Queue requests + retry logic
+High Token Usage	Elevated LLM costs	Cache responses + short context windows
+Vector DB Growth	Retrieval latency	Periodic index compaction
+Model Updates	Breaking prompt behavior	Version control + test suite for LLM outputs
+10. Appendices
+A. FastAPI Route Structure
+/rag/upload
+/rag/query
+/persona/submit
+/admin/assign
+/consultant/dashboard
+/voice/respond
+
+B. LangChain Workflow Skeleton
+from langchain.chains import RetrievalQA
+retriever = vector_db.as_retriever(search_kwargs={"k":3})
+qa_chain = RetrievalQA.from_chain_type(
+    llm=OpenAI(model_name="gpt-4"),
+    chain_type="stuff",
+    retriever=retriever
+)
+result = qa_chain.run(query)
+
+C. Environment Variables
+MONGO_URI=
+OPENAI_API_KEY=
+CHROMA_PATH=
+TTS_PROVIDER=google|openai
+JWT_SECRET=
+
+Summary
+
+This PRD defines the current architecture, API design, and future evolution path for the Enterprise AI Readiness Tool.
+The combination of LangChain, ChromaDB, and FastAPI provides a strong foundation for context-driven AI assessments.
+Future integration with fine-tuning, caching, and hybrid vector search will make the platform more accurate, scalable, and cost-efficient.
